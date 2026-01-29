@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using System.Diagnostics.CodeAnalysis;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Testcontainers.MsSql;
 
@@ -66,6 +67,7 @@ public class TestDbContextFactory : IDesignTimeDbContextFactory<TestDbContext>
     }
 }
 
+[SuppressMessage("Usage", "xUnit1051:Calls to methods which accept CancellationToken should use TestContext.Current.CancellationToken")]
 public class SaveChangesBug : IAsyncLifetime
 {
     private readonly MsSqlContainer _msSqlContainer = new MsSqlBuilder()
@@ -85,24 +87,17 @@ public class SaveChangesBug : IAsyncLifetime
     [Fact]
     public async Task CorruptedAfterSaveChanges()
     {
-        // Arrange
         var options = new DbContextOptionsBuilder<TestDbContext>()
             .UseSqlServer(_msSqlContainer.GetConnectionString())
             .Options;
 
         await using var context = new TestDbContext(options);
 
-        // Act - Apply migrations to initialize database
         await context.Database.MigrateAsync();
 
-        // Assert - Verify database and table were created
-        var canConnect = await context.Database.CanConnectAsync();
-        Assert.True(canConnect);
-
-        // Verify we can insert and retrieve data
-        var product = new Product { Name = "Test Product", Metadata = new ProductMetadata()
+        var product = new Product { Name = "Test Product", Metadata = new()
         {
-            Weight = new Weight()
+            Weight = new()
             {
                 Value = 5
             }
@@ -114,37 +109,30 @@ public class SaveChangesBug : IAsyncLifetime
         
         Assert.Equal(5, product.Metadata.Weight.Value);
         await context.SaveChangesAsync();
-        Assert.Equal(5, product.Metadata.Weight.Value);
-        
-        var retrievedProduct = await context.Products.FirstOrDefaultAsync(p => p.Name == "Test Product");
+        // The metadata object is now corrupted in memory, but is persisted correctly in the database.
+        Assert.Equal(5, product.Metadata.Weight.Value); // I would expect this to be 5, but throws NullReferenceException
     }
     
     [Fact]
     public async Task RetrieveObjectWorks()
     {
-        // Arrange
         var options = new DbContextOptionsBuilder<TestDbContext>()
             .UseSqlServer(_msSqlContainer.GetConnectionString())
             .Options;
 
         await using var context = new TestDbContext(options);
 
-        // Act - Apply migrations to initialize database
         await context.Database.MigrateAsync();
 
-        // Assert - Verify database and table were created
-        var canConnect = await context.Database.CanConnectAsync();
-        Assert.True(canConnect);
-
-        // Verify we can insert and retrieve data
-        var product = new Product { Name = "Test Product", Metadata = new ProductMetadata()
+        var product = new Product { Name = "Test Product", Metadata = new()
         {
-            Weight = new Weight()
+            Weight = new Weight
             {
                 Value = 5
             }
         }};
         context.Products.Add(product);
+        
         await context.SaveChangesAsync();
         
         product.Metadata = product.Metadata with { Color = product.Metadata.Color };
@@ -152,8 +140,8 @@ public class SaveChangesBug : IAsyncLifetime
         Assert.Equal(5, product.Metadata.Weight.Value);
         await context.SaveChangesAsync();
         
-        var retrievedProduct = await context.Products.FirstOrDefaultAsync(p => p.Name == "Test Product");
-
-        Assert.Equal(5, retrievedProduct.Metadata.Weight.Value);
+        var retrievedProduct = await context.Products.SingleAsync(p => p.Name == "Test Product");
+        // After retrieving the object from the database, the metadata is intact.
+        Assert.Equal(5, retrievedProduct.Metadata?.Weight?.Value);
     }
 }
