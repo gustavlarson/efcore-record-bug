@@ -5,6 +5,24 @@ using Testcontainers.MsSql;
 
 namespace RecordBug;
 
+/*
+ * BUG REPRODUCTION: EF Core In-Memory Corruption with Record 'with' Expression
+ * 
+ * This file demonstrates a bug in EF Core 10.0.2 where using C# record's 'with' expression
+ * on an owned entity stored as JSON causes in-memory corruption after SaveChanges().
+ * 
+ * Scenario:
+ * 1. Create a Product with nested owned entities (ProductMetadata -> Weight) stored as JSON
+ * 2. Save to database (first SaveChanges)
+ * 3. Use 'with' expression to create a modified copy of the Metadata record
+ * 4. Call SaveChanges again
+ * 
+ * Expected: The in-memory object should remain intact with all nested properties accessible
+ * Actual: The nested Weight object becomes null in memory (NullReferenceException)
+ * 
+ * Note: The data is persisted correctly in the database - this is purely an in-memory corruption issue.
+ */
+
 // Define some test classes
 public class Product
 {
@@ -95,6 +113,7 @@ public class SaveChangesBug : IAsyncLifetime
 
         await context.Database.MigrateAsync();
 
+        // Step 1: Create a product with nested metadata containing a Weight object
         var product = new Product { Name = "Test Product", Metadata = new()
         {
             Weight = new()
@@ -103,19 +122,45 @@ public class SaveChangesBug : IAsyncLifetime
             }
         }};
         context.Products.Add(product);
-        await context.SaveChangesAsync();
         
+        // Step 2: Save the product to database (first SaveChanges)
+        Console.WriteLine("=== BEFORE First SaveChanges ===");
+        Console.WriteLine($"Product.Metadata.Weight.Value: {product.Metadata.Weight.Value}");
+        await context.SaveChangesAsync();
+        Console.WriteLine("First SaveChanges completed successfully\n");
+        
+        // Step 3: Use 'with' expression to create a modified copy of the Metadata record
+        // This creates a new ProductMetadata instance with the same Color value (null in this case)
+        Console.WriteLine("=== Using 'with' expression on Metadata ===");
+        Console.WriteLine($"BEFORE 'with': Product.Metadata.Weight.Value = {product.Metadata.Weight.Value}");
         product.Metadata = product.Metadata with { Color = product.Metadata.Color };
+        Console.WriteLine($"AFTER 'with': Product.Metadata.Weight.Value = {product.Metadata.Weight.Value}");
         
+        // Step 4: Verify the object is still intact before second SaveChanges
         Assert.Equal(5, product.Metadata.Weight.Value);
+        
+        // Step 5: Call SaveChanges again - this triggers the bug
+        Console.WriteLine("=== Calling Second SaveChanges ===");
         await context.SaveChangesAsync();
-        // The metadata object is now corrupted in memory, but is persisted correctly in the database.
-        Assert.Equal(5, product.Metadata.Weight.Value); // I would expect this to be 5, but throws NullReferenceException
+        
+        // Step 6: BUG OCCURS HERE - The nested Weight object is now null in memory
+        Console.WriteLine("=== AFTER Second SaveChanges (BUG MANIFESTS) ===");
+        Console.WriteLine($"Product.Metadata is null: {product.Metadata == null}");
+        Console.WriteLine($"Product.Metadata.Weight is null: {product.Metadata.Weight == null}");
+        
+        // EXPECTED: This assertion should pass (Weight.Value should still be 5)
+        // ACTUAL: Throws NullReferenceException because Weight is now null
+        // NOTE: The data IS correctly persisted in the database - this is purely in-memory corruption
+        Assert.Equal(5, product.Metadata.Weight.Value);
     }
     
     [Fact]
     public async Task RetrieveObjectWorks()
     {
+        // This test demonstrates that the bug is purely an in-memory corruption issue
+        // When we re-query the database, the data is correctly persisted and retrieved
+        // This can serve as a workaround: re-query entities after using 'with' + SaveChanges
+        
         var options = new DbContextOptionsBuilder<TestDbContext>()
             .UseSqlServer(_msSqlContainer.GetConnectionString())
             .Options;
@@ -124,6 +169,7 @@ public class SaveChangesBug : IAsyncLifetime
 
         await context.Database.MigrateAsync();
 
+        // Step 1: Create and save product (same as first test)
         var product = new Product { Name = "Test Product", Metadata = new()
         {
             Weight = new Weight
@@ -135,13 +181,20 @@ public class SaveChangesBug : IAsyncLifetime
         
         await context.SaveChangesAsync();
         
+        // Step 2: Use 'with' expression and save again (triggering the bug conditions)
         product.Metadata = product.Metadata with { Color = product.Metadata.Color };
         
         Assert.Equal(5, product.Metadata.Weight.Value);
         await context.SaveChangesAsync();
         
+        // Step 3: WORKAROUND - Re-query the database to get a fresh instance
+        Console.WriteLine("Re-querying the product from database...");
         var retrievedProduct = await context.Products.SingleAsync(p => p.Name == "Test Product");
-        // After retrieving the object from the database, the metadata is intact.
+        
+        // Step 4: The retrieved object has all data intact because it was persisted correctly
+        // This proves the bug is in-memory corruption, not a database persistence issue
+        Console.WriteLine($"Retrieved Product.Metadata.Weight.Value: {retrievedProduct.Metadata?.Weight?.Value}");
         Assert.Equal(5, retrievedProduct.Metadata?.Weight?.Value);
+        Console.WriteLine("SUCCESS: Re-queried object is intact, proving data was persisted correctly\n");
     }
 }
