@@ -2,6 +2,8 @@
 
 This repository demonstrates a bug in Entity Framework Core 10.0.2 where using C# record's `with` expression on an owned entity stored as JSON causes in-memory corruption after calling `SaveChanges()`.
 
+Link to EF core issue tracker: https://github.com/dotnet/efcore/issues/37581
+
 ## Bug Description
 
 When working with owned entities stored as JSON and using C# record's `with` expression, EF Core corrupts the in-memory representation of nested owned entities after the second call to `SaveChanges()`. The data is **correctly persisted to the database**, but the in-memory object becomes corrupted.
